@@ -71,6 +71,8 @@ last loaded. If the file is edited, the file wins.
 |---|---|---|
 | GET | /api/v1/control/status | state, mode, active proposal or command, actuators, blockers |
 | GET | /api/v1/control/proposals, /commands | history |
+| GET | /api/v1/control/trace | feedback trace, newest first: `feedback` (inputs sent to the decision engine + decision code/reason), `awaiting_approval`, `approval`, `rejected`, `expired`, `blocked`, `command`, `ack`, `verification`, `fault`, `estop`, `reset`. In memory, last 400 entries; repeated identical no-action cycles are collapsed (`count`) |
+| POST | /api/v1/control/approval-mode | operator; `{"require_operator_approval": bool}`. Off only when all enabled actuators are simulated; creates an audited config version |
 | POST | /api/v1/control/proposals | no body: evaluate rules now. `{"actuator_id", "value", "note"}`: manual command, same interlocks |
 | POST | /api/v1/control/approve, /reject | `{"proposal_id", "note"}` |
 | POST | /api/v1/control/mode | `{"mode": "simulation|monitoring|manual|supervised_auto"}` |

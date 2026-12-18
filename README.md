@@ -117,6 +117,16 @@ backend\.venv\Scripts\locust -f tests\performance\locustfile.py --host http://12
 ```
 The Postman collection is `postman/collection.json` (variable `baseUrl`).
 
+## Simulator page (animated closed loop)
+
+The **Simulator** tab shows the running system as an animated organ-on-chip. Fluid particles move with the
+real pump setting. Coloured packets carry sensor feedback to the decision engine, and green packets carry commands
+back to the pump. Panels show, cycle by cycle, what the feedback sent to the decision engine (mean, target,
+error, data quality, forecast, pump setting), what it decided, and what changed (approval → command → device
+acknowledgement → verification). Use the **Disturbance** buttons to push the system. To watch the loop close
+without a human step, switch **Operator approval** off. That is only possible while all actuators are simulated.
+Details: `docs/simulator.md`.
+
 ## Training on your own data (AI Training page)
 
 1. Open **AI Training (datasets)** and drop a file. Supported:

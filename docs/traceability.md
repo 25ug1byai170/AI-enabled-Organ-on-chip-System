@@ -23,6 +23,9 @@ Source key: **P** = presentation, **S** = supplied software list, **MP** = maste
 | FR-08 Dashboard pages | MP §12 | `frontend/src/pages/*` | `frontend/src/test/dashboard.test.tsx` |
 | Monitor interface in the style of the supplied mock | **U** (organ-on-chip-monitor.html) | `pages/Monitor.tsx`, `monitor/status.ts`, `App.tsx`, `styles.css` | `frontend/src/test/monitor.test.tsx` |
 | Tissue presets as configurable profiles, not hard-coded values | **U** mock + MP §2 | `profile_presets`, `POST /config/profile` | `test_config_edits.py::test_profile_preset_switch` |
+| Animated simulator page in the style of the sensor-motion mock | **U** (sensor-motion-simulator.html) | `pages/Simulator.tsx`, `sim/ChipStage.tsx`, `sim/model.ts`, `docs/simulator.md` | `frontend/src/test/simulator.test.tsx` |
+| Show what the feedback loop sent to the decision engine and what changed | **U** | feedback trace in `ControlService` (`/control/trace`), decision codes in `decision/engine.py` | `test_feedback_trace_records_inputs_decision_and_changes`, `test_trace_collapses_repeated_no_action_cycles` |
+| Closed loop without a human step (simulation only) | **U** + MP §10 | `POST /control/approval-mode`, `ConfigManager.set_operator_approval` | `test_auto_approval_closes_the_loop_in_simulation`, `test_auto_approval_refused_for_physical_actuators` |
 | Target steppers write audited config versions | **U** mock + MP §11 | `POST /config/targets`, `ConfigManager.set_targets` | `test_set_target_creates_audited_version`, `test_target_change_cancels_pending_proposal` |
 | FR-09 Persistence of all record types | MP §11 | `database/models.py`, Alembic `0001` | all API tests |
 | FR-10 Modes, E-stop, interlocks, audit | MP §10, §14 | `safety/interlocks.py`, `ControlService.emergency_stop` | `test_emergency_stop_cancels_and_blocks`, `test_manual_command_cannot_bypass_limits`, `test_monitoring_mode_never_actuates`, `test_audit_trail_records_operator_actions` |
