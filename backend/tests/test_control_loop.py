@@ -156,3 +156,74 @@ def test_unconfirmed_safe_state_raises_critical_alert(client, container):
     client.post("/api/v1/control/emergency-stop/reset", json={"reason": "checked hardware"})
     codes = {a["code"] for a in client.get("/api/v1/alerts", params={"status": "active"}).json()}
     assert "SAFE_STATE_NOT_CONFIRMED" not in codes
+
+
+def test_feedback_trace_records_inputs_decision_and_changes(client, container, telemetry):
+    _feed(telemetry, 50.0)
+    _, p = _proposal(client, container)
+    client.post("/api/v1/control/approve", json={"proposal_id": p["id"], "note": "trace test"})
+    cmd = client.get(f"/api/v1/devices/{DEVICE}/commands").json()["commands"][0]
+    client.post(f"/api/v1/devices/{DEVICE}/commands/{cmd['command_id']}/ack", json={"status": "applied", "applied_value": 25})
+    later = datetime.now(timezone.utc) + timedelta(seconds=25)
+    _feed(telemetry, 58.0, seconds=12, end=later)
+    container.control.tick(now=later)
+
+    entries = client.get("/api/v1/control/trace").json()["entries"]
+    kinds = [e["kind"] for e in reversed(entries)]           # oldest first
+    i = kinds.index("feedback")
+    assert kinds[i:i + 6] == ["feedback", "awaiting_approval", "approval", "command", "ack", "verification"]
+    fb = entries[len(entries) - 1 - i]
+    assert fb["inputs"]["measurement_key"] == "dissolved_oxygen"
+    assert fb["inputs"]["mean"] == 50.0 and fb["inputs"]["target"] == 60 and fb["inputs"]["error"] == -10.0
+    assert fb["inputs"]["actuator_value"] == 20 and fb["inputs"]["points"] >= 5
+    assert fb["output"]["code"] == "PROPOSE" and fb["output"]["proposed_value"] == 25.0 and fb["output"]["step"] == 5.0
+    assert fb["proposal_id"] == p["id"]
+    command = next(e for e in entries if e["kind"] == "command")
+    assert command["previous_value"] == 20 and command["value"] == 25 and command["approved_by"] == "local-dev"
+    verification = entries[0]
+    assert verification["kind"] == "verification" and verification["passed"] is True
+    assert verification["error_before"] == -10.0 and abs(verification["error_after"] + 2.0) < 1e-6
+
+
+def test_trace_collapses_repeated_no_action_cycles(client, container, telemetry):
+    _feed(telemetry, 61.0)
+    for _ in range(5):
+        container.control.tick()
+    entries = client.get("/api/v1/control/trace").json()["entries"]
+    feedback = [e for e in entries if e["kind"] == "feedback"]
+    assert len(feedback) == 1 and feedback[0]["count"] == 5
+    assert feedback[0]["output"]["code"] == "WITHIN_TOLERANCE"
+
+
+def test_auto_approval_closes_the_loop_in_simulation(client, container, telemetry):
+    r = client.post("/api/v1/control/approval-mode", json={"require_operator_approval": False})
+    assert r.status_code == 200, r.text
+    assert r.json()["status"]["require_operator_approval"] is False
+    _feed(telemetry, 50.0)
+    container.control.tick()
+    st = client.get("/api/v1/control/status").json()
+    assert st["state"] == "ACTUATING"                        # no human step
+    kinds = [e["kind"] for e in client.get("/api/v1/control/trace").json()["entries"][:3]]
+    assert kinds == ["command", "approval", "feedback"]
+    audit = {e["event_type"] for e in client.get("/api/v1/events", params={"kind": "audit"}).json()}
+    assert "approval_mode" in audit
+    assert client.post("/api/v1/control/approval-mode", json={"require_operator_approval": True}).status_code == 409
+
+
+def test_auto_approval_refused_for_physical_actuators(tmp_path):
+    import yaml
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+    from tests.conftest import DEMO, make_settings
+
+    data = yaml.safe_load(DEMO.read_text(encoding="utf-8"))
+    data["devices"][0]["simulated"] = False
+    data.pop("simulation")
+    for sensor in data["sensors"]:
+        sensor["source"] = "live"
+    cfg = tmp_path / "physical.yaml"
+    cfg.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with TestClient(create_app(make_settings(tmp_path, config_path=str(cfg)))) as c:
+        r = c.post("/api/v1/control/approval-mode", json={"require_operator_approval": False})
+        assert r.status_code == 422 and "simulated" in r.json()["errors"][0]["msg"]

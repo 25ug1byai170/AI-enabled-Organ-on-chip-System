@@ -431,6 +431,30 @@ def set_mode(body: ModeRequest, actor: str = Depends(require_operator), c: Conta
         raise _control_error(exc)
 
 
+@api.get("/control/trace", tags=["control"])
+def control_trace(limit: int = Query(80, ge=1, le=400), c: Container = Depends(get_container),
+                  _: str = Depends(require_reader)):
+    """Feedback trace, newest first: what each loop cycle sent to the decision engine (inputs), the decision,
+    and the resulting approval, command, device acknowledgement and verification. Kept in memory
+    (cleared on restart); the permanent record is in proposals, commands and the audit log."""
+    return {"entries": c.control.trace(limit), "server_time": utcnow().isoformat()}
+
+
+class ApprovalMode(BaseModel):
+    require_operator_approval: bool
+
+
+@api.post("/control/approval-mode", tags=["control"])
+def approval_mode(body: ApprovalMode, actor: str = Depends(require_operator), c: Container = Depends(get_container)):
+    """Switch operator approval of rule proposals on/off. OFF is allowed only when all enabled
+    actuators are simulated. Creates an audited configuration version."""
+    _require_not_actuating(c)
+    result = c.config_manager.set_operator_approval(body.require_operator_approval, actor)
+    if not result["applied"]:
+        return JSONResponse(result, status_code=422)
+    return {**result, "status": c.control.status()}
+
+
 @api.get("/control/commands", tags=["control"])
 def list_commands(actuator_id: str | None = None, limit: int = Query(100, ge=1, le=1000),
                   c: Container = Depends(get_container), _: str = Depends(require_reader)):

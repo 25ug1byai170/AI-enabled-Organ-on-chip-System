@@ -156,6 +156,28 @@ class ConfigManager:
         result["approval_cleared"] = cleared
         return result
 
+    def set_operator_approval(self, required: bool, actor: str) -> dict:
+        """Switch `control.require_operator_approval`.
+
+        Switching approval OFF is only allowed while every enabled actuator is on a simulated
+        device: physical actuators always need an approved, non-demo setup (see live_control_blockers).
+        """
+        cfg = self.config
+        if not required:
+            physical = [a.actuator_id for a in cfg.actuators
+                        if a.enabled and not (cfg.device(a.device_id) and cfg.device(a.device_id).simulated)]
+            if physical:
+                return {"applied": False, "valid": False, "warnings": [], "live_control_blockers": [],
+                        "errors": [{"loc": "control.require_operator_approval",
+                                    "msg": "operator approval can only be switched off when all enabled actuators "
+                                           f"are simulated (physical: {', '.join(physical)})"}]}
+        if cfg.control.require_operator_approval == required:
+            return {"applied": True, "unchanged": True, "version_id": self._version_id, "valid": True,
+                    "errors": [], "warnings": [], "live_control_blockers": []}
+        data = cfg.model_dump(mode="json")
+        data["control"]["require_operator_approval"] = required
+        return self._apply_data(data, actor, "approval_mode", {"require_operator_approval": required})
+
     def select_profile(self, profile_id: str, actor: str) -> dict:
         """Make one of `profile_presets` the active experiment profile."""
         cfg = self.config

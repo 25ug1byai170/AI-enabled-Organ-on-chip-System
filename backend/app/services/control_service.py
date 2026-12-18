@@ -9,6 +9,7 @@ visible in the event log. Only one command is in flight at a time.
 from __future__ import annotations
 
 import threading
+from collections import deque
 from datetime import datetime, timedelta
 
 from app.actuators.drivers import DeviceCommandQueueDriver, command_payload
@@ -70,6 +71,54 @@ class ControlService:
         self.events = events
         self.driver = DeviceCommandQueueDriver()
         self._lock = threading.RLock()
+        # In-memory feedback trace (what each loop cycle sent to the decision engine and what changed).
+        # The permanent record stays in the database (proposals, actuator events, audit log).
+        self._trace: deque[dict] = deque(maxlen=400)
+        self._trace_seq = 0
+
+    # ---- feedback trace ----------------------------------------------------------------
+    def _trace_add(self, kind: str, text: str, at: datetime, **fields) -> dict:
+        self._trace_seq += 1
+        entry = {"id": self._trace_seq, "kind": kind, "at": _iso(at), "last_at": _iso(at), "count": 1,
+                 "text": text, **fields}
+        self._trace.append(entry)
+        return entry
+
+    def _trace_feedback(self, rule, m, target, actuator, current, stats: dict, prediction: dict | None,
+                        since: float | None, d, now: datetime) -> dict:
+        mean = stats.get("mean")
+        error = (mean - target.target) if (target is not None and mean is not None) else None
+        pred = prediction or {}
+        inputs = {
+            "measurement_key": m.measurement_key, "display_name": m.display_name, "unit": m.unit,
+            "precision": m.precision, "mean": mean, "latest": stats.get("latest"), "points": stats.get("count"),
+            "window_s": rule.observation_window_s, "completeness": stats.get("completeness"),
+            "latest_age_s": stats.get("latest_age_s"), "slope_per_min": stats.get("slope_per_min"),
+            "target": target.target if target else None, "tolerance": target.tolerance if target else None,
+            "error": error, "forecast": pred.get("value"), "forecast_horizon_s": pred.get("horizon_s"),
+            "forecast_model": pred.get("model_id"), "forecast_quality": pred.get("quality"),
+            "forecast_used": rule.use_prediction, "actuator_id": actuator.actuator_id,
+            "actuator_name": actuator.display_name, "actuator_value": current,
+            "actuator_units": actuator.command_units, "seconds_since_last_action": since,
+        }
+        output = {"action": d.action, "code": d.code, "reason": d.reason, "proposed_value": d.proposed_value,
+                  "step": (d.proposed_value - current) if (d.proposed_value is not None and current is not None) else None}
+        text = d.reason
+        # Collapse repeated identical "no action" outcomes into one row (the loop runs every few seconds).
+        if d.action != "propose":
+            for e in reversed(self._trace):
+                if e["kind"] == "feedback" and e.get("rule_id") != rule.rule_id:
+                    continue
+                if e["kind"] == "feedback" and e["output"]["code"] == d.code:
+                    e.update(last_at=_iso(now), count=e["count"] + 1, inputs=inputs, output=output, text=text)
+                    return e
+                break
+        return self._trace_add("feedback", text, now, rule_id=rule.rule_id, inputs=inputs, output=output)
+
+    def trace(self, limit: int = 100) -> list[dict]:
+        with self._lock:
+            items = list(self._trace)[-limit:]
+        return [dict(e) for e in reversed(items)]
 
     @property
     def config(self) -> SystemConfig:
@@ -197,6 +246,8 @@ class ControlService:
             st["active_proposal_id"] = None
             if p.rule_id:
                 st["last_action_at"][p.rule_id] = _iso(now)
+            self._trace_add("expired", "Proposal expired without an operator decision; no change made", now,
+                            rule_id=p.rule_id, proposal_id=p.id)
             self._transition(st, self._idle(st), f"proposal {p.id[:8]} expired without approval", s)
 
     def _process_active_command(self, st: dict, s, now: datetime) -> None:
@@ -219,6 +270,8 @@ class ControlService:
                 self._transition(st, self._idle(st), f"manual command {cmd.id[:8]} acknowledged", s)
         elif cmd.result == "rejected":
             self._mark_proposal(repo, cmd.proposal_id, "failed")
+            self._trace_add("fault", f"Device rejected the command ({cmd.ack_detail or 'no detail'}); loop stopped",
+                            now, proposal_id=cmd.proposal_id, command_id=cmd.id)
             self._fault(st, f"device rejected command {cmd.id[:8]}: {cmd.ack_detail or 'no detail'}", s, cmd.id)
         elif cmd.result in ("pending", "sent"):
             timeout = actuator.timeout_s if actuator else 10.0
@@ -229,6 +282,8 @@ class ControlService:
                 self.alerts.raise_alert("ACTUATOR_TIMEOUT", f"actuator:{cmd.actuator_id}", "critical",
                                         f"{cmd.actuator_id} did not acknowledge command within {timeout:.0f}s",
                                         {"command_id": cmd.id}, session=s)
+                self._trace_add("fault", f"No acknowledgement from {cmd.device_id} within {timeout:.0f}s; "
+                                "automatic control stopped (FAULT)", now, proposal_id=cmd.proposal_id, command_id=cmd.id)
                 self._fault(st, f"actuator {cmd.actuator_id} timeout (no acknowledgement)", s, cmd.id)
         else:
             st["active_command_id"] = None
@@ -259,6 +314,16 @@ class ControlService:
             cmd.verification = verification
             cmd.result = "verified" if ok else "verification_failed"
         self._mark_proposal(repo, v.get("proposal_id"), "verified" if ok else "verification_failed")
+        unit = m.unit if m else ""
+        before = v["error_before"]
+        self._trace_add(
+            "verification",
+            (f"Feedback after {settle:.0f} s: {m.display_name if m else v['measurement_key']} mean "
+             f"{'—' if mean is None else f'{mean:.2f}'} {unit}, error "
+             f"{'?' if before is None else f'{before:+.2f}'} → {'—' if error_after is None else f'{error_after:+.2f}'} {unit}: "
+             + ("response verified" if ok else f"unexpected response ({message}); loop stopped")),
+            now, rule_id=v.get("rule_id"), proposal_id=v.get("proposal_id"), command_id=v["command_id"],
+            passed=ok, error_before=before, error_after=error_after, observed_mean=mean, unit=unit, message=message)
         st["verify"] = None
         st["active_command_id"] = None
         st["active_proposal_id"] = None
@@ -334,7 +399,8 @@ class ControlService:
             current = st["actuator_values"].get(rule.actuator_id)
             target = cfg.experiment_profile.targets.get(rule.measurement_key)
             d = evaluate_rule(rule, m, target, actuator, current, stats, prediction, since)
-            st["last_decisions"][rule.rule_id] = {"action": d.action, "reason": d.reason, "at": _iso(now)}
+            st["last_decisions"][rule.rule_id] = {"action": d.action, "reason": d.reason, "at": _iso(now), "code": d.code}
+            fb = self._trace_feedback(rule, m, target, actuator, current, stats, prediction, since, d, now)
 
             source = f"rule:{rule.rule_id}"
             raised = d.alert[0] if d.alert else None
@@ -362,7 +428,10 @@ class ControlService:
                 expires_at=now + timedelta(seconds=cfg.control.proposal_expiry_s))
             s.add(proposal)
             s.flush()
+            fb["proposal_id"] = proposal.id
             if violations:
+                self._trace_add("blocked", "Proposal blocked by safety interlocks: " + "; ".join(violations), now,
+                                rule_id=rule.rule_id, proposal_id=proposal.id, violations=violations)
                 proposal.status = "blocked"
                 st["last_action_at"][rule.rule_id] = _iso(now)
                 self.alerts.raise_alert("COMMAND_BLOCKED", source, "warning",
@@ -378,10 +447,14 @@ class ControlService:
             if cfg.control.require_operator_approval:
                 proposal.status = "awaiting_approval"
                 self._transition(st, S.AWAITING_APPROVAL, "operator approval required", s)
+                self._trace_add("awaiting_approval", "Proposal waiting for operator approval", now,
+                                rule_id=rule.rule_id, proposal_id=proposal.id)
             else:
                 proposal.status = "approved"
                 proposal.decided_by = "system:auto"
                 proposal.decided_at = now
+                self._trace_add("approval", "Auto-approved (operator approval switched off for this profile)", now,
+                                rule_id=rule.rule_id, proposal_id=proposal.id, actor="system:auto")
                 self._dispatch(st, s, actuator, d.proposed_value, proposal, "system:auto", "system:auto", now)
             break  # one action at a time
 
@@ -416,6 +489,16 @@ class ControlService:
                     }
                     st["last_action_at"][rule.rule_id] = _iso(now)
             self._transition(st, S.ACTUATING, f"command {cmd.id[:8]} sent to {actuator.actuator_id}", s)
+        prev = cmd.previous_value
+        self._trace_add(
+            "command",
+            f"{'Safe-state command' if command_type == 'safe_state' else 'Command'} sent to {actuator.device_id}: "
+            f"{actuator.display_name} {'?' if prev is None else f'{prev:g}'} → {value:g} {actuator.command_units}"
+            f"{' (SIMULATED actuator)' if cmd.simulated else ''}",
+            now, rule_id=proposal.rule_id if proposal else None, proposal_id=proposal.id if proposal else None,
+            command_id=cmd.id, actuator_id=actuator.actuator_id, previous_value=prev, value=value,
+            units=actuator.command_units, requested_by=requested_by, approved_by=approved_by,
+            command_type=command_type, simulated=cmd.simulated)
         self.events.system("control", "command_dispatched",
                            f"{command_type} {actuator.actuator_id} = {value:g} {actuator.command_units} "
                            f"({'SIMULATED' if cmd.simulated else 'PHYSICAL'}) by {requested_by}",
@@ -457,6 +540,8 @@ class ControlService:
                 p.decided_at = now
                 p.decision_note = note
                 self.events.audit(actor, "proposal_approve", f"proposal:{p.id}", {"note": note}, session=s)
+                self._trace_add("approval", f"Approved by {actor}" + (f": {note}" if note else ""), now,
+                                rule_id=p.rule_id, proposal_id=p.id, actor=actor)
                 cmd = self._dispatch(st, s, actuator, p.proposed_value, p, f"rule:{p.rule_id}", actor, now)
                 cmd_id = cmd.id
             self._save(st)
@@ -482,6 +567,8 @@ class ControlService:
                     st["active_proposal_id"] = None
                     self._transition(st, self._idle(st), f"proposal rejected by {actor}", s)
                 self.events.audit(actor, "proposal_reject", f"proposal:{p.id}", {"note": note}, session=s)
+                self._trace_add("rejected", f"Rejected by {actor}; no change made" + (f" ({note})" if note else ""),
+                                now, rule_id=p.rule_id, proposal_id=p.id, actor=actor)
             self._save(st)
 
     def manual_command(self, actuator_id: str, value: float, actor: str, note: str | None = None) -> dict:
@@ -536,6 +623,15 @@ class ControlService:
                 if ack.status == "applied":
                     st["actuator_values"][cmd.actuator_id] = ack.applied_value if ack.applied_value is not None \
                         else cmd.value
+                applied = ack.applied_value if ack.applied_value is not None else cmd.value
+                self._trace_add(
+                    "ack",
+                    (f"{device_id} applied {cmd.actuator_id} = {applied:g} {cmd.units}" if ack.status == "applied"
+                     else f"{device_id} rejected the command: {ack.detail or 'no detail'}")
+                    + (" · waiting for the next readings to verify the response"
+                       if ack.status == "applied" and cmd.command_type == "set" and cmd.proposal_id else ""),
+                    now, proposal_id=cmd.proposal_id, command_id=cmd.id, status=ack.status, applied_value=applied,
+                    units=cmd.units, detail=ack.detail)
                 self.events.system("control", "command_ack",
                                    f"{cmd.actuator_id} {ack.status} command {command_id[:8]}"
                                    f"{' (' + ack.detail + ')' if ack.detail else ''}",
@@ -587,6 +683,8 @@ class ControlService:
                 st["active_proposal_id"] = None
                 st["verify"] = None
                 self._transition(st, S.EMERGENCY_STOP, f"emergency stop by {actor}: {reason}", s)
+                self._trace_add("estop", f"EMERGENCY STOP by {actor} ({reason}); {n_prop} proposal(s) and {n_cmd} "
+                                f"command(s) cancelled; loop blocked", now, actor=actor)
                 self.alerts.raise_alert("EMERGENCY_STOP", "control", "critical",
                                         f"Emergency stop by {actor}: {reason}",
                                         {"safe_state_commands": safe_cmds, "not_commanded": not_commanded}, session=s)
@@ -615,6 +713,8 @@ class ControlService:
                 for a in self.config.actuators:
                     self.alerts.resolve("SAFE_STATE_NOT_CONFIRMED", f"actuator:{a.actuator_id}", by=actor, session=s)
                 self.events.audit(actor, "emergency_stop_reset", "control", {"reason": reason}, session=s)
+                self._trace_add("reset", f"Emergency stop reset by {actor} ({reason}); loop resumes", utcnow(),
+                                actor=actor)
             self._save(st)
 
     def reset_fault(self, actor: str, reason: str) -> None:
@@ -627,6 +727,7 @@ class ControlService:
                 self._transition(st, self._idle(st), f"fault reset by {actor}: {reason}", s)
                 self.alerts.resolve("CONTROL_FAULT", "control", by=actor, session=s)
                 self.events.audit(actor, "fault_reset", "control", {"reason": reason}, session=s)
+                self._trace_add("reset", f"Fault reset by {actor} ({reason}); loop resumes", utcnow(), actor=actor)
             self._save(st)
 
     def set_mode(self, mode: str, actor: str) -> dict:

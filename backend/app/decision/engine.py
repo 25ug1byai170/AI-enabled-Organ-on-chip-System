@@ -24,6 +24,7 @@ class Decision:
     uncertainty: str = ""
     evidence: dict = field(default_factory=dict)
     alert: tuple[str, str, str] | None = None   # (code, severity, message)
+    code: str = "NO_ACTION"                     # machine-readable outcome, e.g. WITHIN_TOLERANCE, PROPOSE
 
 
 def evaluate_rule(
@@ -39,19 +40,20 @@ def evaluate_rule(
     unit = measurement.unit
     p = measurement.precision
 
-    def none(reason: str, alert: tuple[str, str, str] | None = None, **evidence) -> Decision:
-        return Decision("none", reason, rule.rule_id, current_value=current_value, evidence=evidence, alert=alert)
+    def none(reason: str, alert: tuple[str, str, str] | None = None, code: str | None = None, **evidence) -> Decision:
+        return Decision("none", reason, rule.rule_id, current_value=current_value, evidence=evidence, alert=alert,
+                        code=code or (alert[0] if alert else "NO_ACTION"))
 
     if not rule.enabled:
-        return none("rule disabled")
+        return none("rule disabled", code="RULE_DISABLED")
     if target is None:
-        return none(f"no approved target configured for {measurement.measurement_key}")
+        return none(f"no approved target configured for {measurement.measurement_key}", code="NO_TARGET")
     if current_value is None or not math.isfinite(current_value):
         return none(f"current setting of {actuator.actuator_id} is unknown",
                     ("ACTUATOR_STATE_UNKNOWN", "warning",
                      f"{actuator.display_name}: current setting unknown; no automatic action"))
     if actuator.allowed_min is None or actuator.allowed_max is None or actuator.max_change_per_command is None:
-        return none(f"{actuator.actuator_id} limits are NOT CONFIGURED")
+        return none(f"{actuator.actuator_id} limits are NOT CONFIGURED", code="LIMITS_NOT_CONFIGURED")
 
     count = stats.get("count", 0)
     age = stats.get("latest_age_s")
@@ -97,10 +99,11 @@ def evaluate_rule(
                    "max_step": actuator.max_change_per_command, "basis": actuator.limits_basis},
     }
     if abs(error) <= target.tolerance:
-        return none(f"{measurement.display_name} within tolerance ({error:+.{p}f} {unit})", **evidence)
+        return none(f"{measurement.display_name} within tolerance ({error:+.{p}f} {unit})", code="WITHIN_TOLERANCE",
+                    **evidence)
     if seconds_since_last_action is not None and seconds_since_last_action < rule.min_interval_s:
         return none(f"rate limited: last adjustment {seconds_since_last_action:.0f}s ago "
-                    f"(minimum {rule.min_interval_s:.0f}s)", **evidence)
+                    f"(minimum {rule.min_interval_s:.0f}s)", code="RATE_LIMITED", **evidence)
 
     # Direction that moves the measurement toward the target.
     direction = -math.copysign(1.0, error)
@@ -127,7 +130,7 @@ def evaluate_rule(
     uncertainty = (f"Rule '{rule.rule_id}' ({rule.basis}); data quality {quality:.0%}; "
                    f"{count} readings; target basis: {target.basis}.")
     return Decision("propose", reason, rule.rule_id, proposed_value=proposed, current_value=current_value,
-                    expected_effect=expected, uncertainty=uncertainty, evidence=evidence)
+                    expected_effect=expected, uncertainty=uncertainty, evidence=evidence, code="PROPOSE")
 
 
 def verify_response(error_before: float, error_after: float | None, tolerance: float,
