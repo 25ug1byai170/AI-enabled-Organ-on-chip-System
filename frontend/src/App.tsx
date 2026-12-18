@@ -12,6 +12,7 @@ import EventsPage from "./pages/Events";
 import MonitorPage from "./pages/Monitor";
 import OverviewPage from "./pages/Overview";
 import SensorsPage from "./pages/Sensors";
+import SimulatorPage from "./pages/Simulator";
 import TrainingPage from "./pages/Training";
 import TrendsPage from "./pages/Trends";
 import { ApiError, get, post } from "./services/api";
@@ -21,6 +22,7 @@ import type { ProfileInfo, SystemStatus } from "./types";
 
 const NAV: [string, string, IconName][] = [
   ["/", "Monitor", "monitor_heart"],
+  ["/simulator", "Simulator", "animation"],
   ["/overview", "System health", "dashboard"],
   ["/sensors", "Sensors", "sensors"],
   ["/trends", "Trends", "show_chart"],
@@ -131,6 +133,7 @@ export default function App() {
           )}
           <Routes>
             <Route path="/" element={<MonitorPage />} />
+            <Route path="/simulator" element={<SimulatorPage />} />
             <Route path="/overview" element={<OverviewPage />} />
             <Route path="/sensors" element={<SensorsPage />} />
             <Route path="/trends" element={<TrendsPage />} />

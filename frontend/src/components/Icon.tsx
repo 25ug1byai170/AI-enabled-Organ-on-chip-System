@@ -21,11 +21,25 @@ import speed from "@material-symbols/svg-400/outlined/speed.svg?raw";
 import thermostat from "@material-symbols/svg-400/outlined/thermostat.svg?raw";
 import tune from "@material-symbols/svg-400/outlined/tune.svg?raw";
 import waterDrop from "@material-symbols/svg-400/outlined/water_drop.svg?raw";
+import animation from "@material-symbols/svg-400/outlined/animation.svg?raw";
+import autorenew from "@material-symbols/svg-400/outlined/autorenew.svg?raw";
+import block from "@material-symbols/svg-400/outlined/block.svg?raw";
+import cancel from "@material-symbols/svg-400/outlined/cancel.svg?raw";
+import checkCircle from "@material-symbols/svg-400/outlined/check_circle.svg?raw";
+import hub from "@material-symbols/svg-400/outlined/hub.svg?raw";
+import pause from "@material-symbols/svg-400/outlined/pause.svg?raw";
+import playArrow from "@material-symbols/svg-400/outlined/play_arrow.svg?raw";
+import restartAlt from "@material-symbols/svg-400/outlined/restart_alt.svg?raw";
+import schedule from "@material-symbols/svg-400/outlined/schedule.svg?raw";
+import send from "@material-symbols/svg-400/outlined/send.svg?raw";
+import warning from "@material-symbols/svg-400/outlined/warning.svg?raw";
 
 const ICONS = {
   add, air, analytics, biotech, dashboard, emergency_home: emergencyHome, labs, memory,
   model_training: modelTraining, monitor_heart: monitorHeart, psychology, receipt_long: receiptLong, remove,
   science, sensors, settings, show_chart: showChart, speed, thermostat, tune, water_drop: waterDrop,
+  animation, autorenew, block, cancel, check_circle: checkCircle, hub, pause, play_arrow: playArrow,
+  restart_alt: restartAlt, schedule, send, warning,
 } as const;
 
 export type IconName = keyof typeof ICONS;

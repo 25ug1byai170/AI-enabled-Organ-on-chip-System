@@ -204,7 +204,7 @@ function DecisionLog({ c, a }: { c: ControlStatus; a?: AnalyticsSummary }) {
 }
 
 // ---- right column -------------------------------------------------------------------------------
-function ApprovalCard({ p, c, onDone }: { p: Proposal; c: ControlStatus; onDone: () => void }) {
+export function ApprovalCard({ p, c, onDone }: { p: Proposal; c: ControlStatus; onDone: () => void }) {
   const [error, setError] = useState<{ msg: string; v: string[] }>();
   const act = c.actuators.find((x) => x.actuator_id === p.actuator_id);
   const run = async (path: string) => {

@@ -84,6 +84,67 @@ export interface ControlStatus {
   rules?: { rule_id: string; measurement_key: string; actuator_id: string; enabled: boolean; use_prediction: boolean; basis: string }[];
 }
 
+export interface TraceInputs {
+  measurement_key: string;
+  display_name: string;
+  unit: string;
+  precision: number;
+  mean: number | null;
+  latest: number | null;
+  points: number | null;
+  window_s: number;
+  completeness: number | null;
+  latest_age_s: number | null;
+  slope_per_min: number | null;
+  target: number | null;
+  tolerance: number | null;
+  error: number | null;
+  forecast: number | null;
+  forecast_horizon_s: number | null;
+  forecast_model: string | null;
+  forecast_quality: number | null;
+  forecast_used: boolean;
+  actuator_id: string;
+  actuator_name: string;
+  actuator_value: number | null;
+  actuator_units: string;
+  seconds_since_last_action: number | null;
+}
+
+/** One step of the closed loop as recorded by the backend (GET /api/v1/control/trace). */
+export interface TraceEntry {
+  id: number;
+  kind: "feedback" | "awaiting_approval" | "approval" | "rejected" | "expired" | "blocked" | "command" | "ack"
+    | "verification" | "fault" | "estop" | "reset" | string;
+  at: string;
+  last_at: string;
+  count: number;
+  text: string;
+  rule_id?: string | null;
+  proposal_id?: string | null;
+  command_id?: string;
+  inputs?: TraceInputs;
+  output?: { action: string; code: string; reason: string; proposed_value: number | null; step: number | null };
+  previous_value?: number | null;
+  value?: number | null;
+  units?: string;
+  actuator_id?: string;
+  approved_by?: string | null;
+  requested_by?: string;
+  command_type?: string;
+  simulated?: boolean;
+  passed?: boolean;
+  error_before?: number | null;
+  error_after?: number | null;
+  observed_mean?: number | null;
+  unit?: string;
+  message?: string;
+  status?: string;
+  applied_value?: number | null;
+  actor?: string;
+  violations?: string[];
+}
+
 export interface ProfileInfo {
   profile_id: string;
   name: string;
